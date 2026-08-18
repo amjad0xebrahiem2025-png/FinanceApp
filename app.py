@@ -8,8 +8,9 @@ import openpyxl
 app = Flask(__name__)
 app.secret_key = 'super_secret_full_finance_app_key'
 
-# مجلد حفظ الصور المرفوعة
-UPLOAD_FOLDER = 'uploads'
+# تحديد المسار المطلق لبيئة PythonAnywhere
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
@@ -19,9 +20,10 @@ if not os.path.exists(UPLOAD_FOLDER):
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
-# 1. إعداد قاعدة البيانات
+# 1. إعداد قاعدة البيانات المحدثة
 def init_db():
-    conn = sqlite3.connect('finance.db')
+    db_path = os.path.join(BASE_DIR, 'finance.db')
+    conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     
     cursor.execute('''
@@ -36,9 +38,8 @@ def init_db():
             code TEXT NOT NULL,
             date TEXT NOT NULL,
             username TEXT NOT NULL,
-            income REAL NOT NULL,
-            expense REAL NOT NULL,
-            net REAL NOT NULL,
+            type TEXT NOT NULL,
+            amount REAL NOT NULL,
             notes TEXT,
             image_path TEXT,
             FOREIGN KEY (code) REFERENCES accounts (code)
@@ -56,12 +57,14 @@ HTML_TEMPLATE = '''
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>نظام الحسابات المالية المتكامل</title>
+    <title>نظام المبيعات والمشتريات الحسابي</title>
     <style>
         :root {
             --primary: #2563eb;
             --success: #10b981;
             --danger: #ef4444;
+            --warning: #f59e0b;
+            --info: #06b6d4;
             --bg: #f8fafc;
             --card: #ffffff;
             --text: #0f172a;
@@ -79,7 +82,7 @@ HTML_TEMPLATE = '''
 
         .container { 
             width: 100%;
-            max-width: 1050px; 
+            max-width: 1100px; 
             background: var(--card); 
             padding: 25px; 
             border-radius: 16px; 
@@ -112,7 +115,7 @@ HTML_TEMPLATE = '''
             color: #64748b;
         }
 
-        input { 
+        input, select { 
             width: 100%;
             padding: 10px 12px; 
             border: 1px solid #cbd5e1; 
@@ -120,9 +123,10 @@ HTML_TEMPLATE = '''
             font-size: 14px; 
             box-sizing: border-box;
             outline: none;
+            background-color: #fff;
         }
 
-        input:focus {
+        input:focus, select:focus {
             border-color: var(--primary);
             box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
         }
@@ -159,25 +163,26 @@ HTML_TEMPLATE = '''
 
         .stats-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 15px;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 12px;
             margin-bottom: 25px;
         }
 
         .stat-card {
-            padding: 15px;
+            padding: 12px;
             border-radius: 12px;
             background: #f8fafc;
             border: 1px solid #e2e8f0;
             text-align: center;
         }
 
-        .stat-card.income { border-top: 4px solid var(--success); }
-        .stat-card.expense { border-top: 4px solid var(--danger); }
-        .stat-card.net { border-top: 4px solid var(--primary); }
+        .stat-card.sales-cash { border-top: 4px solid var(--success); }
+        .stat-card.sales-credit { border-top: 4px solid var(--info); }
+        .stat-card.purchases-cash { border-top: 4px solid var(--danger); }
+        .stat-card.purchases-credit { border-top: 4px solid var(--warning); }
 
-        .stat-title { font-size: 13px; color: #64748b; font-weight: 600; }
-        .stat-value { font-size: 20px; font-weight: bold; margin-top: 5px; }
+        .stat-title { font-size: 12px; color: #64748b; font-weight: 600; }
+        .stat-value { font-size: 18px; font-weight: bold; margin-top: 5px; }
 
         .form-grid {
             display: grid;
@@ -216,9 +221,17 @@ HTML_TEMPLATE = '''
         th { background-color: #f1f5f9; color: #475569; font-weight: 600; }
         tr:hover { background-color: #f8fafc; }
 
-        .badge-income { color: var(--success); font-weight: bold; }
-        .badge-expense { color: var(--danger); font-weight: bold; }
-        .badge-net { color: var(--primary); font-weight: bold; background: #eff6ff; padding: 4px 8px; border-radius: 6px; }
+        .badge-type {
+            padding: 4px 8px;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 12px;
+            display: inline-block;
+        }
+        .type-sales-cash { background: #d1fae5; color: #065f46; }
+        .type-sales-credit { background: #cffaff; color: #155e75; }
+        .type-purchases-cash { background: #fee2e2; color: #991b1b; }
+        .type-purchases-credit { background: #fef3c7; color: #92400e; }
         
         .action-link {
             font-size: 12px;
@@ -279,45 +292,54 @@ HTML_TEMPLATE = '''
                 <a href="/logout" class="btn btn-danger no-print" style="padding: 6px 12px; font-size: 12px;">تسجيل الخروج</a>
             </div>
 
-            <!-- إجمالي الحساب -->
-            <h3>ملخص الحساب الإجمالي</h3>
+            <!-- إجمالي حركة المبيعات والمشتريات -->
+            <h3>ملخص حركة الحساب الإجمالي</h3>
             <div class="stats-grid">
-                <div class="stat-card income">
-                    <div class="stat-title">إجمالي الدخل الكلي</div>
-                    <div class="stat-value" style="color: var(--success);">+{{ "%.2f"|format(total_all.income) }}</div>
+                <div class="stat-card sales-cash">
+                    <div class="stat-title">مبيعات نقدية</div>
+                    <div class="stat-value" style="color: var(--success);">+{{ "%.2f"|format(totals.sales_cash) }}</div>
                 </div>
-                <div class="stat-card expense">
-                    <div class="stat-title">إجمالي المسحوبات الكلي</div>
-                    <div class="stat-value" style="color: var(--danger);">-{{ "%.2f"|format(total_all.expense) }}</div>
+                <div class="stat-card sales-credit">
+                    <div class="stat-title">مبيعات آجلة</div>
+                    <div class="stat-value" style="color: var(--info);">+{{ "%.2f"|format(totals.sales_credit) }}</div>
                 </div>
-                <div class="stat-card net">
-                    <div class="stat-title">الصافي المتبقي الكلي</div>
-                    <div class="stat-value" style="color: var(--primary);">{{ "%.2f"|format(total_all.net) }}</div>
+                <div class="stat-card purchases-cash">
+                    <div class="stat-title">مشتريات نقدية</div>
+                    <div class="stat-value" style="color: var(--danger);">-{{ "%.2f"|format(totals.purchases_cash) }}</div>
+                </div>
+                <div class="stat-card purchases-credit">
+                    <div class="stat-title">مشتريات آجلة</div>
+                    <div class="stat-value" style="color: var(--warning);">-{{ "%.2f"|format(totals.purchases_credit) }}</div>
                 </div>
             </div>
 
-            <!-- نموذج إضافة أو تعديل معاملة مع رفع صورة -->
+            <!-- نموذج إضافة أو تعديل معاملة -->
             <div class="no-print">
-                <h3>{% if edit_item %}تعديل المعاملة المالية{% else %}إضافة معاملة جديدة{% endif %}</h3>
+                <h3>{% if edit_item %}تعديل المعاملة{% else %}تسجيل معاملة جديدة{% endif %}</h3>
                 <form method="POST" enctype="multipart/form-data" action="{% if edit_item %}/update-transaction/{{ edit_item[0] }}{% else %}/add-transaction{% endif %}" class="form-grid">
                     <div class="input-group">
                         <label>التاريخ</label>
                         <input type="date" name="date" value="{{ edit_item[2] if edit_item else '' }}" required>
                     </div>
                     <div class="input-group">
-                        <label>كم دخل اليوم (الدخل)</label>
-                        <input type="number" step="0.01" name="income" placeholder="0.00" value="{{ edit_item[4] if edit_item else '0' }}" required>
+                        <label>نوع المعاملة</label>
+                        <select name="type" required>
+                            <option value="sales_cash" {% if edit_item and edit_item[4] == 'sales_cash' %}selected{% endif %}>مبيعات نقدية</option>
+                            <option value="sales_credit" {% if edit_item and edit_item[4] == 'sales_credit' %}selected{% endif %}>مبيعات آجلة</option>
+                            <option value="purchases_cash" {% if edit_item and edit_item[4] == 'purchases_cash' %}selected{% endif %}>مشتريات نقدية</option>
+                            <option value="purchases_credit" {% if edit_item and edit_item[4] == 'purchases_credit' %}selected{% endif %}>مشتريات آجلة</option>
+                        </select>
                     </div>
                     <div class="input-group">
-                        <label>كم سحب (المسحوبات)</label>
-                        <input type="number" step="0.01" name="expense" placeholder="0.00" value="{{ edit_item[5] if edit_item else '0' }}" required>
+                        <label>المبلغ</label>
+                        <input type="number" step="0.01" name="amount" placeholder="0.00" value="{{ edit_item[5] if edit_item else '' }}" required>
                     </div>
                     <div class="input-group">
-                        <label>ملاحظات</label>
-                        <input type="text" name="notes" placeholder="اختياري..." value="{{ edit_item[7] if edit_item else '' }}">
+                        <label>ملاحظات (اسم العميل/المورد)</label>
+                        <input type="text" name="notes" placeholder="تفاصيل المعاملة..." value="{{ edit_item[6] if edit_item else '' }}">
                     </div>
                     <div class="input-group">
-                        <label>رفع صورة (إيصال/فاتورة)</label>
+                        <label>رفع صورة (فاتورة/إيصال)</label>
                         <input type="file" name="image" accept="image/*">
                     </div>
                     <button type="submit" class="btn btn-success" style="grid-column: 1 / -1;">
@@ -329,32 +351,33 @@ HTML_TEMPLATE = '''
                 </form>
             </div>
 
-            <!-- بحث وتصفية -->
+            <!-- تصفية وتقارير -->
             <div class="search-box">
-                <h4 class="no-print" style="margin-bottom: 10px;">بحث وتصفية وتصدير</h4>
+                <h4 class="no-print" style="margin-bottom: 10px;">تصفية الحركات وتقارير المبيعات/المشتريات</h4>
                 <form method="GET" action="/" class="no-print" style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap;">
-                    <div class="input-group" style="margin-bottom: 0; flex: 1; min-width: 160px;">
+                    <div class="input-group" style="margin-bottom: 0; flex: 1; min-width: 140px;">
+                        <label>نوع الحركة</label>
+                        <select name="search_type">
+                            <option value="">كل الحركات</option>
+                            <option value="sales_cash" {% if search_type == 'sales_cash' %}selected{% endif %}>مبيعات نقدية</option>
+                            <option value="sales_credit" {% if search_type == 'sales_credit' %}selected{% endif %}>مبيعات آجلة</option>
+                            <option value="purchases_cash" {% if search_type == 'purchases_cash' %}selected{% endif %}>مشتريات نقدية</option>
+                            <option value="purchases_credit" {% if search_type == 'purchases_credit' %}selected{% endif %}>مشتريات آجلة</option>
+                        </select>
+                    </div>
+                    <div class="input-group" style="margin-bottom: 0; flex: 1; min-width: 140px;">
                         <label>تاريخ محدد</label>
                         <input type="date" name="search_date" value="{{ search_date or '' }}">
                     </div>
-                    <div class="input-group" style="margin-bottom: 0; flex: 1; min-width: 160px;">
+                    <div class="input-group" style="margin-bottom: 0; flex: 1; min-width: 140px;">
                         <label>أو شهر محدد</label>
                         <input type="month" name="search_month" value="{{ search_month or '' }}">
                     </div>
                     <button type="submit" class="btn">تصفية</button>
                     <a href="/" class="btn" style="background-color: #64748b;">عرض الكل</a>
-                    <a href="/export-excel?search_date={{ search_date or '' }}&search_month={{ search_month or '' }}" class="btn btn-excel">تصدير Excel 📊</a>
+                    <a href="/export-excel?search_type={{ search_type or '' }}&search_date={{ search_date or '' }}&search_month={{ search_month or '' }}" class="btn btn-excel">تصدير Excel 📊</a>
                     <button type="button" onclick="window.print();" class="btn btn-print">طباعة التقرير 🖨️</button>
                 </form>
-
-                {% if search_date or search_month %}
-                    <div style="margin-top: 15px; background: white; padding: 10px; border-radius: 8px; border: 1px solid #bbf7d0;">
-                        <strong>نتيجة التصفية المحدد:</strong> 
-                        الدخل: <span class="badge-income">+{{ "%.2f"|format(total_filtered.income) }}</span> | 
-                        المسحوبات: <span class="badge-expense">-{{ "%.2f"|format(total_filtered.expense) }}</span> | 
-                        الصافي: <span class="badge-net">{{ "%.2f"|format(total_filtered.net) }}</span>
-                    </div>
-                {% endif %}
             </div>
 
             <!-- جدول المعاملات -->
@@ -365,10 +388,9 @@ HTML_TEMPLATE = '''
                         <tr>
                             <th>التاريخ</th>
                             <th>المستخدم</th>
-                            <th>كم دخل اليوم</th>
-                            <th>كم سحب</th>
-                            <th>الصافي</th>
-                            <th>الصورة / المرفق</th>
+                            <th>نوع الحركة</th>
+                            <th>المبلغ</th>
+                            <th>المرفق</th>
                             <th>ملاحظات</th>
                             <th class="no-print">الإجراءات</th>
                         </tr>
@@ -378,29 +400,36 @@ HTML_TEMPLATE = '''
                         <tr>
                             <td>{{ item[2] }}</td>
                             <td><strong>{{ item[3] }}</strong></td>
-                            <td class="badge-income">+{{ "%.2f"|format(item[4]) }}</td>
-                            <td class="badge-expense">-{{ "%.2f"|format(item[5]) }}</td>
-                            <td><span class="badge-net">{{ "%.2f"|format(item[6]) }}</span></td>
                             <td>
-                                {% if item[8] %}
-                                    <a href="/uploads/{{ item[8] }}" target="_blank">
-                                        <img src="/uploads/{{ item[8] }}" class="img-preview" alt="مرفق">
-                                    </a>
-                                    <br>
-                                    <a href="/print-image/{{ item[8] }}" target="_blank" class="btn btn-sm btn-print no-print" style="margin-top:4px;">طباعة الصورة 🖨️</a>
-                                {% else %}
-                                    <span style="color: #cbd5e1;">بدون صورة</span>
+                                {% if item[4] == 'sales_cash' %}
+                                    <span class="badge-type type-sales-cash">مبيعات نقدية</span>
+                                {% elif item[4] == 'sales_credit' %}
+                                    <span class="badge-type type-sales-credit">مبيعات آجلة</span>
+                                {% elif item[4] == 'purchases_cash' %}
+                                    <span class="badge-type type-purchases-cash">مشتريات نقدية</span>
+                                {% elif item[4] == 'purchases_credit' %}
+                                    <span class="badge-type type-purchases-credit">مشتريات آجلة</span>
                                 {% endif %}
                             </td>
-                            <td>{{ item[7] or '-' }}</td>
+                            <td style="font-weight: bold;">{{ "%.2f"|format(item[5]) }}</td>
+                            <td>
+                                {% if item[7] %}
+                                    <a href="/uploads/{{ item[7] }}" target="_blank">
+                                        <img src="/uploads/{{ item[7] }}" class="img-preview" alt="مرفق">
+                                    </a>
+                                {% else %}
+                                    <span style="color: #cbd5e1;">بدون</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ item[6] or '-' }}</td>
                             <td class="no-print">
                                 <a href="/edit-transaction/{{ item[0] }}" class="action-link action-edit">تعديل</a>
-                                <a href="/delete-transaction/{{ item[0] }}" class="action-link action-delete" onclick="return confirm('هل أنت تأكد من حذف هذه المعاملة؟');">حذف</a>
+                                <a href="/delete-transaction/{{ item[0] }}" class="action-link action-delete" onclick="return confirm('هل أنت تأكد من الحذف؟');">حذف</a>
                             </td>
                         </tr>
                         {% else %}
                         <tr>
-                            <td colspan="8" style="color: #94a3b8; padding: 20px;">لا توجد معاملات مسجلة.</td>
+                            <td colspan="7" style="color: #94a3b8; padding: 20px;">لا توجد حركات مسجلة.</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -418,20 +447,40 @@ HTML_TEMPLATE = '''
 def index():
     account_code = session.get('account_code')
     current_username = session.get('username')
+    search_type = request.args.get('search_type', '').strip()
     search_date = request.args.get('search_date', '').strip()
     search_month = request.args.get('search_month', '').strip()
     edit_id = request.args.get('edit_id')
 
     if account_code:
-        conn = sqlite3.connect('finance.db')
+        db_path = os.path.join(BASE_DIR, 'finance.db')
+        conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
         
-        cursor.execute('SELECT SUM(income), SUM(expense), SUM(net) FROM transactions WHERE code = ?', (account_code,))
-        all_row = cursor.fetchone()
-        total_all = {'income': all_row[0] or 0.0, 'expense': all_row[1] or 0.0, 'net': all_row[2] or 0.0}
+        # استعلام المجاميع
+        cursor.execute('''
+            SELECT 
+                SUM(CASE WHEN type = 'sales_cash' THEN amount ELSE 0 END),
+                SUM(CASE WHEN type = 'sales_credit' THEN amount ELSE 0 END),
+                SUM(CASE WHEN type = 'purchases_cash' THEN amount ELSE 0 END),
+                SUM(CASE WHEN type = 'purchases_credit' THEN amount ELSE 0 END)
+            FROM transactions WHERE code = ?
+        ''', (account_code,))
+        row_totals = cursor.fetchone()
+        totals = {
+            'sales_cash': row_totals[0] or 0.0,
+            'sales_credit': row_totals[1] or 0.0,
+            'purchases_cash': row_totals[2] or 0.0,
+            'purchases_credit': row_totals[3] or 0.0,
+        }
 
+        # بناء استعلام البحث
         query = 'SELECT * FROM transactions WHERE code = ?'
         params = [account_code]
+
+        if search_type:
+            query += ' AND type = ?'
+            params.append(search_type)
 
         if search_date:
             query += ' AND date = ?'
@@ -443,14 +492,6 @@ def index():
         query += ' ORDER BY date DESC, id DESC'
         cursor.execute(query, params)
         transactions = cursor.fetchall()
-
-        if search_date or search_month:
-            filter_query = query.replace('SELECT *', 'SELECT SUM(income), SUM(expense), SUM(net)')
-            cursor.execute(filter_query, params)
-            f_row = cursor.fetchone()
-            total_filtered = {'income': f_row[0] or 0.0, 'expense': f_row[1] or 0.0, 'net': f_row[2] or 0.0}
-        else:
-            total_filtered = total_all
 
         edit_item = None
         if edit_id:
@@ -465,8 +506,8 @@ def index():
             account_code=account_code, 
             current_username=current_username, 
             transactions=transactions,
-            total_all=total_all,
-            total_filtered=total_filtered,
+            totals=totals,
+            search_type=search_type,
             search_date=search_date,
             search_month=search_month,
             edit_item=edit_item
@@ -482,7 +523,8 @@ def login():
     if len(code) != 4 or not code.isdigit() or not username:
         return render_template_string(HTML_TEMPLATE, logged_in=False, error="يرجى كتابة رمز من 4 أرقام واسم مستخدم!")
 
-    conn = sqlite3.connect('finance.db')
+    db_path = os.path.join(BASE_DIR, 'finance.db')
+    conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     cursor.execute('INSERT OR IGNORE INTO accounts (code) VALUES (?)', (code,))
     conn.commit()
@@ -502,12 +544,10 @@ def add_transaction():
         return redirect(url_for('index'))
 
     date = request.form.get('date')
-    income = float(request.form.get('income', 0))
-    expense = float(request.form.get('expense', 0))
+    trans_type = request.form.get('type')
+    amount = float(request.form.get('amount', 0))
     notes = request.form.get('notes', '')
-    net = income - expense
 
-    # معالجة رفع الصورة
     file = request.files.get('image')
     image_filename = None
 
@@ -516,12 +556,13 @@ def add_transaction():
         image_filename = f"{account_code}_{filename}"
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], image_filename))
 
-    conn = sqlite3.connect('finance.db')
+    db_path = os.path.join(BASE_DIR, 'finance.db')
+    conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     cursor.execute('''
-        INSERT INTO transactions (code, date, username, income, expense, net, notes, image_path)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (account_code, date, username, income, expense, net, notes, image_filename))
+        INSERT INTO transactions (code, date, username, type, amount, notes, image_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    ''', (account_code, date, username, trans_type, amount, notes, image_filename))
     conn.commit()
     conn.close()
 
@@ -538,10 +579,9 @@ def update_transaction(trans_id):
         return redirect(url_for('index'))
 
     date = request.form.get('date')
-    income = float(request.form.get('income', 0))
-    expense = float(request.form.get('expense', 0))
+    trans_type = request.form.get('type')
+    amount = float(request.form.get('amount', 0))
     notes = request.form.get('notes', '')
-    net = income - expense
 
     file = request.files.get('image')
     image_filename = None
@@ -551,21 +591,22 @@ def update_transaction(trans_id):
         image_filename = f"{account_code}_{filename}"
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], image_filename))
 
-    conn = sqlite3.connect('finance.db')
+    db_path = os.path.join(BASE_DIR, 'finance.db')
+    conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
     if image_filename:
         cursor.execute('''
             UPDATE transactions 
-            SET date=?, income=?, expense=?, net=?, notes=?, image_path=?
+            SET date=?, type=?, amount=?, notes=?, image_path=?
             WHERE id=? AND code=?
-        ''', (date, income, expense, net, notes, image_filename, trans_id, account_code))
+        ''', (date, trans_type, amount, notes, image_filename, trans_id, account_code))
     else:
         cursor.execute('''
             UPDATE transactions 
-            SET date=?, income=?, expense=?, net=?, notes=?
+            SET date=?, type=?, amount=?, notes=?
             WHERE id=? AND code=?
-        ''', (date, income, expense, net, notes, trans_id, account_code))
+        ''', (date, trans_type, amount, notes, trans_id, account_code))
 
     conn.commit()
     conn.close()
@@ -576,7 +617,8 @@ def update_transaction(trans_id):
 def delete_transaction(trans_id):
     account_code = session.get('account_code')
     if account_code:
-        conn = sqlite3.connect('finance.db')
+        db_path = os.path.join(BASE_DIR, 'finance.db')
+        conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
         cursor.execute('DELETE FROM transactions WHERE id=? AND code=?', (trans_id, account_code))
         conn.commit()
@@ -587,41 +629,26 @@ def delete_transaction(trans_id):
 def uploaded_file(filename):
     return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
 
-# صفحة مخصصة لطباعة الصورة بمفردها تلقائياً
-@app.route('/print-image/<filename>')
-def print_image(filename):
-    html = f'''
-    <!DOCTYPE html>
-    <html lang="ar" dir="rtl">
-    <head>
-        <title>طباعة المرفق</title>
-        <style>
-            body {{ text-align: center; margin: 20px; font-family: sans-serif; }}
-            img {{ max-width: 90%; height: auto; border: 1px solid #000; margin-top: 15px; }}
-        </style>
-    </head>
-    <body onload="window.print()">
-        <h2>مرفق المعاملة المالية</h2>
-        <img src="/uploads/{filename}" alt="صورة المرفق">
-    </body>
-    </html>
-    '''
-    return render_template_string(html)
-
 @app.route('/export-excel')
 def export_excel():
     account_code = session.get('account_code')
     if not account_code:
         return redirect(url_for('index'))
 
+    search_type = request.args.get('search_type', '').strip()
     search_date = request.args.get('search_date', '').strip()
     search_month = request.args.get('search_month', '').strip()
 
-    conn = sqlite3.connect('finance.db')
+    db_path = os.path.join(BASE_DIR, 'finance.db')
+    conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
-    query = 'SELECT date, username, income, expense, net, notes FROM transactions WHERE code = ?'
+    query = 'SELECT date, username, type, amount, notes FROM transactions WHERE code = ?'
     params = [account_code]
+
+    if search_type:
+        query += ' AND type = ?'
+        params.append(search_type)
 
     if search_date:
         query += ' AND date = ?'
@@ -637,12 +664,21 @@ def export_excel():
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "تقرير الحسابات"
+    ws.title = "تقرير المبيعات والمشتريات"
 
-    ws.append(["التاريخ", "المستخدم", "كم دخل اليوم", "كم سحب", "الصافي", "ملاحظات"])
+    ws.append(["التاريخ", "المستخدم", "نوع الحركة", "المبلغ", "ملاحظات"])
+
+    type_labels = {
+        'sales_cash': 'مبيعات نقدية',
+        'sales_credit': 'مبيعات آجلة',
+        'purchases_cash': 'مشتريات نقدية',
+        'purchases_credit': 'مشتريات آجلة'
+    }
 
     for row in rows:
-        ws.append(list(row))
+        row_list = list(row)
+        row_list[2] = type_labels.get(row_list[2], row_list[2])
+        ws.append(row_list)
 
     output = io.BytesIO()
     wb.save(output)
@@ -652,7 +688,7 @@ def export_excel():
         output,
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
-        download_name=f"Finance_Report_{account_code}.xlsx"
+        download_name=f"Sales_Purchases_Report_{account_code}.xlsx"
     )
 
 @app.route('/logout')
